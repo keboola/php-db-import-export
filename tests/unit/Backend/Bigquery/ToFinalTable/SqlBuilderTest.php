@@ -693,6 +693,96 @@ class SqlBuilderTest extends TestCase
         );
     }
 
+    private const PINNED_MERGE_TAIL = ' WHEN MATCHED AND (`dest`.`id` IS DISTINCT FROM `src`.`id`'
+        . ' OR `dest`.`day` IS DISTINCT FROM `src`.`day` OR `dest`.`ts` IS DISTINCT FROM `src`.`ts`'
+        . ' OR `dest`.`dt` IS DISTINCT FROM `src`.`dt` OR `dest`.`bucket` IS DISTINCT FROM `src`.`bucket`)'
+        . ' THEN UPDATE SET `id` = `src`.`id`, `day` = `src`.`day`, `ts` = `src`.`ts`, `dt` = `src`.`dt`,'
+        . ' `bucket` = `src`.`bucket` WHEN NOT MATCHED THEN INSERT (`id`, `day`, `ts`, `dt`, `bucket`)'
+        . ' VALUES (`src`.`id`,`src`.`day`,`src`.`ts`,`src`.`dt`,`src`.`bucket`)';
+
+    /**
+     * Full MERGE strings captured from master before the integer-range change (DMD-3069).
+     *
+     * @return Generator<string, array{string, PartitioningConfig|null, string[], string}>
+     */
+    public static function pinnedMergeProvider(): Generator
+    {
+        $time = static fn(string $type, string $column) => new PartitioningConfig(
+            new TimePartitioningConfig($type, null, $column),
+            null,
+            false,
+        );
+        $head = static fn(string $column) => 'MERGE `out.c-main`.`dest` AS `dest` USING `in.c-main`.`dedup` AS `src`'
+            . ' ON `dest`.`id` = `src`.`id` AND `dest`.`' . $column . '` = `src`.`' . $column . '` ';
+        foreach (['day', 'ts', 'dt', 'bucket'] as $column) {
+            yield 'no filter, ' . $column => [$column, null, [], $head($column) . self::PINNED_MERGE_TAIL];
+        }
+        yield 'date, day' => [
+            'day',
+            $time('DAY', 'day'),
+            ['2024-01-02', '2024-01-01'],
+            $head('day') . 'AND `dest`.`day` IN (DATE \'2024-01-01\', DATE \'2024-01-02\') ' . self::PINNED_MERGE_TAIL,
+        ];
+        yield 'date, month' => [
+            'day',
+            $time('MONTH', 'day'),
+            ['2024-02-15'],
+            $head('day') . 'AND `dest`.`day` IN (DATE \'2024-02-15\') ' . self::PINNED_MERGE_TAIL,
+        ];
+        yield 'timestamp, day' => [
+            'ts',
+            $time('DAY', 'ts'),
+            ['2024-01-03', '2024-01-01'],
+            $head('ts') . 'AND ((`dest`.`ts` >= TIMESTAMP \'2024-01-01 00:00:00+00\''
+            . ' AND `dest`.`ts` < TIMESTAMP \'2024-01-02 00:00:00+00\')'
+            . ' OR (`dest`.`ts` >= TIMESTAMP \'2024-01-03 00:00:00+00\''
+            . ' AND `dest`.`ts` < TIMESTAMP \'2024-01-04 00:00:00+00\')) ' . self::PINNED_MERGE_TAIL,
+        ];
+        yield 'timestamp, hour' => [
+            'ts',
+            $time('HOUR', 'ts'),
+            ['2024-01-01 23'],
+            $head('ts') . 'AND ((`dest`.`ts` >= TIMESTAMP \'2024-01-01 23:00:00+00\''
+            . ' AND `dest`.`ts` < TIMESTAMP \'2024-01-02 00:00:00+00\')) ' . self::PINNED_MERGE_TAIL,
+        ];
+        yield 'datetime, month' => [
+            'dt',
+            $time('MONTH', 'dt'),
+            ['2024-12'],
+            $head('dt') . 'AND ((`dest`.`dt` >= DATETIME \'2024-12-01 00:00:00\''
+            . ' AND `dest`.`dt` < DATETIME \'2025-01-01 00:00:00\')) ' . self::PINNED_MERGE_TAIL,
+        ];
+        yield 'datetime, year: last representable year' => [
+            'dt',
+            $time('YEAR', 'dt'),
+            ['9999', '9998'],
+            $head('dt') . 'AND ((`dest`.`dt` >= DATETIME \'9998-01-01 00:00:00\''
+            . ' AND `dest`.`dt` < DATETIME \'9999-01-01 00:00:00\')'
+            . ' OR `dest`.`dt` >= DATETIME \'9999-01-01 00:00:00\') ' . self::PINNED_MERGE_TAIL,
+        ];
+    }
+
+    /**
+     * @param string[] $values
+     */
+    #[DataProvider('pinnedMergeProvider')]
+    public function testMergeIsByteIdenticalForTimeUnitAndNoFilter(
+        string $partitionColumn,
+        ?PartitioningConfig $partitioning,
+        array $values,
+        string $expectedSql,
+    ): void {
+        $destination = self::partitionedTable('out.c-main', 'dest', $partitionColumn);
+        $dedup = self::partitionedTable('in.c-main', 'dedup', $partitionColumn);
+        $options = new BigqueryImportOptions(isIncremental: true, usingTypes: BigqueryImportOptions::USING_TYPES_USER);
+        $filter = $partitioning === null ? null : $this->partitionFilter($destination, $partitioning, $values);
+
+        self::assertSame(
+            $expectedSql,
+            $this->getInstance()->getMergeCommand($dedup, $destination, $options, 'ts', $filter),
+        );
+    }
+
     /**
      * @return Generator<string, array{string, PartitioningConfig, string}>
      */
