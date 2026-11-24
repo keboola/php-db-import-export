@@ -645,6 +645,16 @@ class SqlBuilderTest extends TestCase
             ['__UNPARTITIONED__'],
             '(`dest`.`bucket` < -10 OR `dest`.`bucket` >= 100)',
         ];
+        yield 'integer range: buckets above 2^53 sort as integers and merge' => [
+            'bucket',
+            new PartitioningConfig(
+                null,
+                new RangePartitioningConfig('bucket', '9007199254740990', '9007199254741000', '1'),
+                false,
+            ),
+            ['9007199254740993', '9007199254740992', '9007199254740994'],
+            '((`dest`.`bucket` >= 9007199254740992 AND `dest`.`bucket` < 9007199254740995))',
+        ];
         yield 'integer range: last bucket ends at the range end' => [
             'bucket',
             new PartitioningConfig(null, new RangePartitioningConfig('bucket', '0', '100', '30'), false),

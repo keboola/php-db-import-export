@@ -121,7 +121,8 @@ final class PartitionAwareImportFilter
             }
             $starts[] = $value;
         }
-        sort($starts, SORT_NUMERIC);
+        // SORT_NUMERIC compares as float and misorders values above 2^53
+        usort($starts, static fn(string $a, string $b): int => (int) $a <=> (int) $b);
 
         return new self($column, $starts, $coversUnpartitioned);
     }
