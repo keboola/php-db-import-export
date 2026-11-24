@@ -108,6 +108,8 @@ final class PartitionAwareImportFilter
                 continue;
             }
             if (preg_match(self::INT64_PATTERN, $value) !== 1
+                // (int) clamps out-of-range digits to PHP_INT_MIN/MAX; the round trip also rejects "-0" and "007"
+                || (string) (int) $value !== $value
                 || (int) $value < $rangeStart
                 || (int) $value >= $rangeEnd
                 // remainders instead of $value - $rangeStart, which can overflow INT64

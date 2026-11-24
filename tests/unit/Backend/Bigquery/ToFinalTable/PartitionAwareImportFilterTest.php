@@ -173,6 +173,8 @@ class PartitionAwareImportFilterTest extends TestCase
         yield 'below the range start' => ['-15'];
         yield 'at the range end' => ['100'];
         yield 'not an integer' => ['1) OR (TRUE'];
+        yield 'not canonical: leading zeros' => ['005'];
+        yield 'not canonical: negative zero' => ['-0'];
     }
 
     #[DataProvider('invalidBucketStartProvider')]
@@ -180,6 +182,22 @@ class PartitionAwareImportFilterTest extends TestCase
     {
         $this->expectException(LogicException::class);
         PartitionAwareImportFilter::fromDistinctValues(self::rangeColumn(), [$value], 10);
+    }
+
+    public function testIntegerRangeFilterRejectsValueBeyondInt64ThatPhpWouldClampToTheRangeStart(): void
+    {
+        $column = PartitionAwareImportColumn::fromDestination(
+            new PartitioningConfig(
+                null,
+                new RangePartitioningConfig('bucket', '-9223372036854775808', '-9223372036854775000', '1'),
+                false,
+            ),
+            self::destination(['id', 'bucket']),
+        );
+        self::assertInstanceOf(PartitionAwareImportColumn::class, $column);
+
+        $this->expectException(LogicException::class);
+        PartitionAwareImportFilter::fromDistinctValues($column, ['-9999999999999999999'], 10);
     }
 
     /**
