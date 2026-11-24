@@ -626,11 +626,30 @@ class SqlBuilderTest extends TestCase
             ['2024-02-15'],
             '`dest`.`day` IN (DATE \'2024-02-15\')',
         ];
-        yield 'integer range' => [
+        $range = new PartitioningConfig(null, new RangePartitioningConfig('bucket', '-10', '100', '5'), false);
+        yield 'integer range: adjacent buckets merge, a gap starts a new range' => [
             'bucket',
-            new PartitioningConfig(null, new RangePartitioningConfig('bucket', '-10', '100', '5'), false),
-            ['10', '-5', '3'],
-            '`dest`.`bucket` IN (-5, 3, 10)',
+            $range,
+            ['10', '-5', '0', '15'],
+            '((`dest`.`bucket` >= -5 AND `dest`.`bucket` < 5) OR (`dest`.`bucket` >= 10 AND `dest`.`bucket` < 20))',
+        ];
+        yield 'integer range: out-of-range values add the unpartitioned partition' => [
+            'bucket',
+            $range,
+            ['__UNPARTITIONED__', '95'],
+            '((`dest`.`bucket` >= 95 AND `dest`.`bucket` < 100) OR `dest`.`bucket` < -10 OR `dest`.`bucket` >= 100)',
+        ];
+        yield 'integer range: only out-of-range values' => [
+            'bucket',
+            $range,
+            ['__UNPARTITIONED__'],
+            '(`dest`.`bucket` < -10 OR `dest`.`bucket` >= 100)',
+        ];
+        yield 'integer range: last bucket ends at the range end' => [
+            'bucket',
+            new PartitioningConfig(null, new RangePartitioningConfig('bucket', '0', '100', '30'), false),
+            ['90', '60'],
+            '((`dest`.`bucket` >= 60 AND `dest`.`bucket` < 100))',
         ];
         yield 'timestamp, day: range per day in UTC' => [
             'ts',
@@ -804,11 +823,70 @@ class SqlBuilderTest extends TestCase
             $time('MONTH', 'dt'),
             'FORMAT_DATETIME(\'%E4Y-%m\', SAFE_CAST(`dt` AS DATETIME))',
         ];
-        yield 'integer range' => [
-            'bucket',
+    }
+
+    public function testSelectDistinctPartitionValuesOfIntegerRangeAreBucketStarts(): void
+    {
+        $column = PartitionAwareImportColumn::fromDestination(
             new PartitioningConfig(null, new RangePartitioningConfig('bucket', '0', '100', '10'), false),
-            'CAST(SAFE_CAST(`bucket` AS INT64) AS STRING)',
-        ];
+            self::partitionedTable('out.c-main', 'dest', 'bucket'),
+        );
+        self::assertInstanceOf(PartitionAwareImportColumn::class, $column);
+
+        // same bucket expression as the load split (getSelectPartitionRangeStartsCommand)
+        $value = 'SAFE_CAST(`src`.`bucket` AS INT64)';
+        $bucket = 'IF(' . $value . ' >= 0 AND ' . $value . ' < 100, 0 + DIV(' . $value . ' - 0, 10) * 10, NULL)';
+        self::assertSame(
+            'SELECT DISTINCT `partition_value` FROM (SELECT IF(' . $value . ' IS NULL, NULL, '
+            . 'IFNULL(CAST(' . $bucket . ' AS STRING), \'__UNPARTITIONED__\')) AS `partition_value` '
+            . 'FROM `in.c-main`.`dedup` AS `src`) WHERE `partition_value` IS NOT NULL LIMIT 4001',
+            $this->getInstance()->getSelectDistinctPartitionValuesCommand(
+                self::partitionedTable('in.c-main', 'dedup', 'bucket'),
+                $column,
+                BigqueryImportOptions::PARTITION_AWARE_IMPORT_MAX_VALUES_LIMIT + 1,
+            ),
+        );
+    }
+
+    /**
+     * BigQuery rejects queries over 1 MB; the longest integer-range predicate is the threshold count of
+     * non-adjacent buckets with 19-digit bounds on a 64-character column name.
+     */
+    public function testLongestIntegerRangePartitionFilterStaysUnderQueryLengthLimit(): void
+    {
+        $columnName = str_repeat('c', 64);
+        $destination = new BigqueryTableDefinition('out.c-main', 'dest', false, new ColumnCollection([
+            new BigqueryColumn($columnName, new Bigquery(Bigquery::TYPE_INT64)),
+        ]), [$columnName]);
+        $start = -9_000_000_000_000_000_000;
+        $interval = 1_000_000_000_000_000;
+        $maxValues = BigqueryImportOptions::PARTITION_AWARE_IMPORT_MAX_VALUES_LIMIT;
+        $values = ['__UNPARTITIONED__'];
+        for ($i = 0; count($values) < $maxValues; $i += 2) {
+            $values[] = (string) ($start + $i * $interval);
+        }
+        $filter = $this->partitionFilter(
+            $destination,
+            new PartitioningConfig(
+                null,
+                new RangePartitioningConfig($columnName, (string) $start, '9000000000000000000', (string) $interval),
+                false,
+            ),
+            $values,
+        );
+        self::assertSame($maxValues, $filter->partitionCount());
+
+        $sql = $this->getInstance()->getMergeCommand(
+            new BigqueryTableDefinition('in.c-main', 'dedup', false, new ColumnCollection([
+                new BigqueryColumn($columnName, new Bigquery(Bigquery::TYPE_INT64)),
+            ]), []),
+            $destination,
+            new BigqueryImportOptions(isIncremental: true, usingTypes: BigqueryImportOptions::USING_TYPES_USER),
+            'ts',
+            $filter,
+        );
+        self::assertSame($maxValues - 1, substr_count($sql, ' AND `dest`.`' . $columnName . '` < '));
+        self::assertLessThan(1024 * 1024, strlen($sql));
     }
 
     #[DataProvider('selectDistinctPartitionValuesProvider')]

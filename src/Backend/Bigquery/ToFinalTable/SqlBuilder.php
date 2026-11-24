@@ -231,13 +231,18 @@ SQL,
         );
     }
 
-    private function getPartitionUnitExpression(PartitionRangeColumn $column): string
+    private function getPartitionValueExpression(PartitionRangeColumn $column): string
     {
-        $value = sprintf(
+        return sprintf(
             'SAFE_CAST(`src`.%s AS %s)',
             BigqueryQuote::quoteSingleIdentifier($column->columnName),
             $column->type,
         );
+    }
+
+    private function getPartitionUnitExpression(PartitionRangeColumn $column): string
+    {
+        $value = $this->getPartitionValueExpression($column);
 
         return match ($column->type) {
             Bigquery::TYPE_DATE => sprintf('DATE_TRUNC(%s, %s)', $value, $column->granularity),
@@ -780,6 +785,9 @@ SQL,
         PartitionAwareImportColumn $column,
         int $limit,
     ): string {
+        if ($column->range !== null) {
+            return $this->getSelectDistinctBucketStartsCommand($sourceTableDefinition, $column->range, $limit);
+        }
         $value = sprintf(
             'SAFE_CAST(%s AS %s)',
             BigqueryQuote::quoteSingleIdentifier($column->columnName),
@@ -818,6 +826,28 @@ SQL,
         );
     }
 
+    /**
+     * Integer range: one value per destination partition the source rows fall into, so the threshold counts
+     * partitions, not IDs. A non-NULL value outside the range lands in BigQuery's __UNPARTITIONED__ partition.
+     */
+    private function getSelectDistinctBucketStartsCommand(
+        BigqueryTableDefinition $sourceTableDefinition,
+        PartitionRangeColumn $column,
+        int $limit,
+    ): string {
+        return sprintf(
+            'SELECT DISTINCT %1$s FROM (SELECT IF(%2$s IS NULL, NULL, IFNULL(CAST(%3$s AS STRING), %4$s)) AS %1$s'
+            . ' FROM %5$s.%6$s AS `src`) WHERE %1$s IS NOT NULL LIMIT %7$d',
+            BigqueryQuote::quoteSingleIdentifier(self::PARTITION_VALUE_ALIAS),
+            $this->getPartitionValueExpression($column),
+            $this->getPartitionUnitExpression($column),
+            BigqueryQuote::quote(PartitionAwareImportFilter::UNPARTITIONED),
+            BigqueryQuote::quoteSingleIdentifier($sourceTableDefinition->getSchemaName()),
+            BigqueryQuote::quoteSingleIdentifier($sourceTableDefinition->getTableName()),
+            $limit,
+        );
+    }
+
     private function getPartitionAwareImportConjunct(?PartitionAwareImportFilter $filter): string
     {
         if ($filter === null) {
@@ -839,8 +869,8 @@ SQL,
             BigqueryQuote::quoteSingleIdentifier($column->columnName),
         );
 
-        if ($column->type === Bigquery::TYPE_INT64) {
-            return sprintf('%s IN (%s)', $dest, implode(', ', $filter->values));
+        if ($column->range !== null) {
+            return $this->getBucketRangesCondition($dest, $column->range, $filter);
         }
         if ($column->type === Bigquery::TYPE_DATE) {
             return sprintf('%s IN (%s)', $dest, implode(', ', array_map(
@@ -870,6 +900,45 @@ SQL,
         }
 
         return '(' . implode(' OR ', $ranges) . ')';
+    }
+
+    /**
+     * Half-open ranges of adjacent buckets merged, so the length grows with the gaps, not the buckets.
+     */
+    private function getBucketRangesCondition(
+        string $dest,
+        PartitionRangeColumn $range,
+        PartitionAwareImportFilter $filter,
+    ): string {
+        [$rangeStart, $rangeEnd, $interval] = [$range->rangeStart, $range->rangeEnd, $range->rangeInterval];
+        if ($rangeStart === null || $rangeEnd === null || $interval === null) {
+            throw new LogicException(sprintf('Column "%s" has no integer range.', $range->columnName));
+        }
+        /** @var list<array{int, int}> $merged */
+        $merged = [];
+        foreach ($filter->values as $value) {
+            $start = (int) $value;
+            // the last bucket ends at the range end; the first check avoids INT64 overflow
+            $end = $start > PHP_INT_MAX - $interval || $start + $interval > $rangeEnd
+                ? $rangeEnd
+                : $start + $interval;
+            $last = array_key_last($merged);
+            if ($last !== null && $merged[$last][1] === $start) {
+                $merged[$last][1] = $end;
+                continue;
+            }
+            $merged[] = [$start, $end];
+        }
+        $conditions = array_map(
+            static fn(array $bounds) => sprintf('(%1$s >= %2$d AND %1$s < %3$d)', $dest, $bounds[0], $bounds[1]),
+            $merged,
+        );
+        if ($filter->coversUnpartitioned) {
+            $conditions[] = sprintf('%s < %d', $dest, $rangeStart);
+            $conditions[] = sprintf('%s >= %d', $dest, $rangeEnd);
+        }
+
+        return '(' . implode(' OR ', $conditions) . ')';
     }
 
     /**
