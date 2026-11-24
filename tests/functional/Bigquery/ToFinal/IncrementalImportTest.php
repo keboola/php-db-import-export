@@ -1591,9 +1591,9 @@ SQL,
             'ARRAY_CONCAT([0, 500000], GENERATE_ARRAY(990000, 990099))',
             3,
         ];
-        yield 'an ID outside the range is in __UNPARTITIONED__' => [
+        yield 'IDs below and above the range are in __UNPARTITIONED__' => [
             BigqueryImportOptions::USING_TYPES_USER,
-            '[1000, 2000000]',
+            '[-5, 1000, 2000000]',
             2,
         ];
     }
@@ -1650,11 +1650,11 @@ SQL,
                 . ' PARTITION BY RANGE_BUCKET(`id`, GENERATE_ARRAY(0, 1000000, 1000))',
                 $destinationTable,
             )));
-            // 1,000 partitions of 20 rows each, plus one row outside the range
+            // 1,000 partitions of 20 rows each, plus a row below and a row above the range
             $this->bqClient->runQuery($this->bqClient->query(sprintf(
                 'INSERT INTO %s (`id`, `value`) SELECT b * 1000 + k * 50, REPEAT(\'x\', 1000)'
                 . ' FROM UNNEST(GENERATE_ARRAY(0, 999)) AS b, UNNEST(GENERATE_ARRAY(0, 19)) AS k'
-                . ' UNION ALL SELECT 2000000, \'old\'',
+                . ' UNION ALL SELECT 2000000, \'old\' UNION ALL SELECT -5, \'old\'',
                 $destinationTable,
             )));
             $destination = (new BigqueryTableReflection($this->bqClient, $this->getDestinationDbName(), $tableName))
