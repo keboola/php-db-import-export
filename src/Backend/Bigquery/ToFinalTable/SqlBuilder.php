@@ -794,7 +794,6 @@ SQL,
             $column->type,
         );
         $valueSql = match ($column->type) {
-            Bigquery::TYPE_INT64 => sprintf('CAST(%s AS STRING)', $value),
             Bigquery::TYPE_DATE => sprintf(
                 'FORMAT_DATE(%s, %s)',
                 BigqueryQuote::quote(self::PARTITION_UNIT_FORMATS[PartitionAwareImportColumn::GRANULARITY_DAY][0]),

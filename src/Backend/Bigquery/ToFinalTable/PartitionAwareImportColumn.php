@@ -67,7 +67,10 @@ final class PartitionAwareImportColumn
                 return PartitionAwareImportDecision::SKIPPED_COLUMN_NOT_IN_PRIMARY_KEY;
             }
             $rangeColumn = PartitionRangeColumn::fromDestination($partitioning, $destination);
-            if ($rangeColumn === null) {
+            // the bucket expression computes value - start, which overflows INT64 for a wider range
+            if ($rangeColumn === null
+                || ($rangeColumn->rangeStart < 0 && $rangeColumn->rangeEnd > PHP_INT_MAX + $rangeColumn->rangeStart)
+            ) {
                 return PartitionAwareImportDecision::SKIPPED_UNSUPPORTED_TYPE;
             }
             return new self($range->column, Bigquery::TYPE_INT64, null, $rangeColumn);

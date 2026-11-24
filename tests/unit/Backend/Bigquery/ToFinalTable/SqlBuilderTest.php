@@ -869,7 +869,7 @@ class SqlBuilderTest extends TestCase
             $destination,
             new PartitioningConfig(
                 null,
-                new RangePartitioningConfig($columnName, (string) $start, '9000000000000000000', (string) $interval),
+                new RangePartitioningConfig($columnName, (string) $start, '-1000000000000000000', (string) $interval),
                 false,
             ),
             $values,

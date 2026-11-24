@@ -182,13 +182,29 @@ class PartitionAwareImportFilterTest extends TestCase
         PartitionAwareImportFilter::fromDistinctValues(self::rangeColumn(), [$value], 10);
     }
 
-    public function testRangeColumnOfUnsupportedTypeIsNotResolved(): void
+    /**
+     * @return Generator<string, array{RangePartitioningConfig, string[]}>
+     */
+    public static function unsupportedRangeProvider(): Generator
+    {
+        yield 'column of unsupported type' => [new RangePartitioningConfig('id', '0', '100', '10'), ['id']];
+        yield 'range wider than INT64' => [
+            new RangePartitioningConfig('bucket', '-9000000000000000000', '9000000000000000000', '10'),
+            ['id', 'bucket'],
+        ];
+    }
+
+    /**
+     * @param string[] $primaryKeys
+     */
+    #[DataProvider('unsupportedRangeProvider')]
+    public function testUnsupportedRangeColumnIsNotResolved(RangePartitioningConfig $range, array $primaryKeys): void
     {
         self::assertSame(
             PartitionAwareImportDecision::SKIPPED_UNSUPPORTED_TYPE,
             PartitionAwareImportColumn::fromDestination(
-                new PartitioningConfig(null, new RangePartitioningConfig('id', '0', '100', '10'), false),
-                self::destination(['id']),
+                new PartitioningConfig(null, $range, false),
+                self::destination($primaryKeys),
             ),
         );
     }

@@ -67,7 +67,6 @@ final class PartitionAwareImportFilter
         }
 
         $pattern = match ($column->type) {
-            Bigquery::TYPE_INT64 => self::INT64_PATTERN,
             Bigquery::TYPE_DATE => self::DATE_PATTERN,
             default => self::VALUE_PATTERNS[$column->granularity ?? ''] ?? null,
         };
@@ -84,7 +83,7 @@ final class PartitionAwareImportFilter
             }
         }
 
-        sort($values, $column->type === Bigquery::TYPE_INT64 ? SORT_NUMERIC : SORT_STRING);
+        sort($values, SORT_STRING);
 
         return new self($column, $values);
     }
