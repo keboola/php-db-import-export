@@ -1414,11 +1414,11 @@ SQL,
             'TIMESTAMP_ADD(TIMESTAMP \'2024-01-01 00:00:00+00\', INTERVAL d * 24 + n HOUR)',
             ['2024-01-11', '2024-01-12'],
         ];
-        yield 'INT64, integer range: IN list' => [
+        yield 'INT64, integer range: bucket starts merged into one range' => [
             'INT64',
             'PARTITION BY RANGE_BUCKET(`part`, GENERATE_ARRAY(0, 600, 10))',
             'd * 10 + MOD(n, 10)',
-            ['101', '102', '103', '111', '112', '113'],
+            ['100', '110'],
         ];
     }
 
@@ -1568,6 +1568,207 @@ SQL,
                 ),
             );
         }
+    }
+
+    /**
+     * @return Generator<string, array{BigqueryImportOptions::USING_TYPES_*, string, int}>
+     */
+    public static function integerRangePartitionAwareImportProvider(): Generator
+    {
+        // using types, source IDs (ARRAY<INT64>), destination partitions the source falls into
+        yield 'over 4,000 consecutive IDs in 2 partitions' => [
+            BigqueryImportOptions::USING_TYPES_USER,
+            'GENERATE_ARRAY(505000, 514999)',
+            2,
+        ];
+        yield 'over 4,000 consecutive IDs in 2 partitions, string source' => [
+            BigqueryImportOptions::USING_TYPES_STRING,
+            'GENERATE_ARRAY(505000, 514999)',
+            2,
+        ];
+        yield 'new IDs and updates of old IDs in scattered partitions' => [
+            BigqueryImportOptions::USING_TYPES_USER,
+            'ARRAY_CONCAT([0, 500000], GENERATE_ARRAY(990000, 990099))',
+            3,
+        ];
+        yield 'an ID outside the range is in __UNPARTITIONED__' => [
+            BigqueryImportOptions::USING_TYPES_USER,
+            '[1000, 2000000]',
+            2,
+        ];
+    }
+
+    /**
+     * Integer range counts partitions, not IDs: the filter applies to increments far over the threshold of IDs,
+     * BigQuery reads only the source partitions (and __UNPARTITIONED__ for an out-of-range ID), and the rows
+     * equal those of an import with the option off or over the threshold.
+     *
+     * @param BigqueryImportOptions::USING_TYPES_* $usingTypes
+     */
+    #[DataProvider('integerRangePartitionAwareImportProvider')]
+    public function testPartitionAwareImportPrunesIntegerRangeDestination(
+        string $usingTypes,
+        string $sourceIds,
+        int $expectedPartitionCount,
+    ): void {
+        $sourceTable = sprintf('%s.`source`', BigqueryQuote::quoteSingleIdentifier($this->getSourceDbName()));
+        $sourceIdType = $usingTypes === BigqueryImportOptions::USING_TYPES_USER ? 'INT64' : 'STRING';
+        $this->bqClient->runQuery($this->bqClient->query(sprintf(
+            'CREATE TABLE %s (`id` %s, `value` STRING)',
+            $sourceTable,
+            $sourceIdType,
+        )));
+        $this->bqClient->runQuery($this->bqClient->query(sprintf(
+            'INSERT INTO %s (`id`, `value`) SELECT CAST(x AS %s), \'new\' FROM UNNEST(%s) AS x',
+            $sourceTable,
+            $sourceIdType,
+            $sourceIds,
+        )));
+        $source = (new BigqueryTableReflection($this->bqClient, $this->getSourceDbName(), 'source'))
+            ->getTableDefinition();
+        assert($source instanceof BigqueryTableDefinition);
+        $minCreationTime = (int) (microtime(true) * 1000) - 60_000;
+        $runId = substr(md5(uniqid('', true)), 0, 8);
+
+        $runs = [
+            'off' => null,
+            'on' => BigqueryImportOptions::PARTITION_AWARE_IMPORT_MAX_VALUES_LIMIT,
+            'over_threshold' => 1,
+        ];
+        $resultByRun = [];
+        $bytesByRun = [];
+        $decisionByRun = [];
+        foreach ($runs as $run => $maxValues) {
+            $tableName = sprintf('range_%s_%s', $run, $runId);
+            $destinationTable = sprintf(
+                '%s.%s',
+                BigqueryQuote::quoteSingleIdentifier($this->getDestinationDbName()),
+                BigqueryQuote::quoteSingleIdentifier($tableName),
+            );
+            $this->bqClient->runQuery($this->bqClient->query(sprintf(
+                'CREATE TABLE %s (`id` INT64 NOT NULL, `value` STRING)'
+                . ' PARTITION BY RANGE_BUCKET(`id`, GENERATE_ARRAY(0, 1000000, 10000))',
+                $destinationTable,
+            )));
+            // 100 partitions of 100 rows each, plus one row outside the range
+            $this->bqClient->runQuery($this->bqClient->query(sprintf(
+                'INSERT INTO %s (`id`, `value`) SELECT b * 10000 + k * 100, REPEAT(\'x\', 1000)'
+                . ' FROM UNNEST(GENERATE_ARRAY(0, 99)) AS b, UNNEST(GENERATE_ARRAY(0, 99)) AS k'
+                . ' UNION ALL SELECT 2000000, \'old\'',
+                $destinationTable,
+            )));
+            $destination = (new BigqueryTableReflection($this->bqClient, $this->getDestinationDbName(), $tableName))
+                ->getTableDefinition();
+            assert($destination instanceof BigqueryTableDefinition);
+            $destination = $this->cloneDefinitionWithDedupCol($destination, ['id']);
+
+            $state = new ImportState($tableName);
+            $options = new BigqueryImportOptions(
+                isIncremental: true,
+                usingTypes: $usingTypes,
+                partitionAwareImport: $maxValues !== null,
+                partitionAwareImportMaxValues: $maxValues,
+            );
+            if ($run === 'on') {
+                $this->assertIntegerRangeFilterPrunesInDryRun($source, $destination, $options);
+            }
+            (new IncrementalImporter($this->bqClient))->importToTable($source, $destination, $options, $state);
+            $decisionByRun[$run] = $state->getPartitionAwareImportDecision()?->toLogContext();
+            $bytesByRun[$run] = $this->getDmlBytesProcessedByStatementType($minCreationTime, $destinationTable);
+
+            $resultByRun[$run] = iterator_to_array($this->bqClient->runQuery($this->bqClient->query(sprintf(
+                'SELECT COUNT(*) AS `rows`, COUNT(DISTINCT `id`) AS `ids`,'
+                . ' COUNTIF(`value` = \'new\') AS `new_rows`,'
+                . ' FARM_FINGERPRINT(STRING_AGG(FORMAT(\'%%d:%%s\', `id`, `value`), \',\' ORDER BY `id`))'
+                . ' AS `fingerprint`'
+                . ' FROM %s',
+                $destinationTable,
+            ))), false);
+        }
+
+        $sourceRows = iterator_to_array($this->bqClient->runQuery($this->bqClient->query(sprintf(
+            'SELECT COUNT(*) AS `source_rows` FROM %s',
+            $sourceTable,
+        ))), false);
+        $sourceRowCount = is_array($sourceRows[0] ?? null) ? ($sourceRows[0]['source_rows'] ?? null) : null;
+        self::assertIsInt($sourceRowCount);
+        // every source ID exactly once with the new value, no duplicate from a missed partition
+        $on = $resultByRun['on'][0] ?? null;
+        self::assertIsArray($on);
+        self::assertSame($on['rows'], $on['ids']);
+        self::assertSame($sourceRowCount, $on['new_rows']);
+        self::assertSame($resultByRun['off'], $resultByRun['on']);
+        self::assertSame($resultByRun['off'], $resultByRun['over_threshold']);
+
+        self::assertNull($decisionByRun['off']);
+        self::assertSame(
+            ['applied' => true, 'skippedReason' => null, 'column' => 'id', 'valueCount' => $expectedPartitionCount],
+            $decisionByRun['on'],
+        );
+        self::assertSame(
+            [
+                'applied' => false,
+                'skippedReason' => PartitionAwareImportDecision::SKIPPED_OVER_THRESHOLD,
+                'column' => 'id',
+                'valueCount' => 2,
+            ],
+            $decisionByRun['over_threshold'],
+        );
+
+        self::assertSame(['MERGE'], array_keys($bytesByRun['off']));
+        self::assertSame(['MERGE'], array_keys($bytesByRun['on']));
+        // at most 3 of 101 partitions read (~30x less); 10x leaves margin
+        self::assertLessThanOrEqual(
+            intdiv($bytesByRun['off']['MERGE'], 10),
+            $bytesByRun['on']['MERGE'],
+            sprintf('MERGE: on %d bytes, off %d bytes', $bytesByRun['on']['MERGE'], $bytesByRun['off']['MERGE']),
+        );
+    }
+
+    private function assertIntegerRangeFilterPrunesInDryRun(
+        BigqueryTableDefinition $source,
+        BigqueryTableDefinition $destination,
+        BigqueryImportOptions $options,
+    ): void {
+        $sqlBuilder = new SqlBuilder();
+        $column = PartitionAwareImportColumn::fromDestination(
+            (new BigqueryTableReflection(
+                $this->bqClient,
+                $destination->getSchemaName(),
+                $destination->getTableName(),
+            ))->getPartitioningConfiguration(),
+            $destination,
+        );
+        self::assertInstanceOf(PartitionAwareImportColumn::class, $column);
+        $values = [];
+        foreach ($this->bqClient->runQuery($this->bqClient->query(
+            $sqlBuilder->getSelectDistinctPartitionValuesCommand(
+                $source,
+                $column,
+                BigqueryImportOptions::PARTITION_AWARE_IMPORT_MAX_VALUES_LIMIT + 1,
+            ),
+        )) as $row) {
+            assert(is_array($row) && is_string($row[SqlBuilder::PARTITION_VALUE_ALIAS]));
+            $values[] = $row[SqlBuilder::PARTITION_VALUE_ALIAS];
+        }
+        $filter = PartitionAwareImportFilter::fromDistinctValues(
+            $column,
+            $values,
+            BigqueryImportOptions::PARTITION_AWARE_IMPORT_MAX_VALUES_LIMIT,
+        );
+        self::assertNotNull($filter);
+
+        $unfiltered = $this->getDryRunBytesProcessed(
+            $sqlBuilder->getMergeCommand($source, $destination, $options, '2024-01-01 00:00:00'),
+        );
+        $filtered = $this->getDryRunBytesProcessed(
+            $sqlBuilder->getMergeCommand($source, $destination, $options, '2024-01-01 00:00:00', $filter),
+        );
+        self::assertLessThanOrEqual(
+            intdiv($unfiltered, 10),
+            $filtered,
+            sprintf('dry run: filtered %d bytes, unfiltered %d bytes', $filtered, $unfiltered),
+        );
     }
 
     private function createPartitionedDestination(
