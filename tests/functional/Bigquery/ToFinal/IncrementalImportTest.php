@@ -1717,6 +1717,13 @@ SQL,
 
         self::assertSame(['MERGE'], array_keys($bytesByRun['off']));
         self::assertSame(['MERGE'], array_keys($bytesByRun['on']));
+        // the PR records these numbers as evidence
+        fwrite(STDERR, sprintf(
+            "\n[partition-aware integer range] %s: MERGE bytes off %d, on %d\n",
+            $this->dataName(),
+            $bytesByRun['off']['MERGE'],
+            $bytesByRun['on']['MERGE'],
+        ));
         // at most 3 of 101 partitions read (~30x less); 10x leaves margin
         self::assertLessThanOrEqual(
             intdiv($bytesByRun['off']['MERGE'], 10),
@@ -1764,6 +1771,12 @@ SQL,
         $filtered = $this->getDryRunBytesProcessed(
             $sqlBuilder->getMergeCommand($source, $destination, $options, '2024-01-01 00:00:00', $filter),
         );
+        fwrite(STDERR, sprintf(
+            "\n[partition-aware integer range] %s: dry-run MERGE bytes unfiltered %d, filtered %d\n",
+            $this->dataName(),
+            $unfiltered,
+            $filtered,
+        ));
         self::assertLessThanOrEqual(
             intdiv($unfiltered, 10),
             $filtered,
