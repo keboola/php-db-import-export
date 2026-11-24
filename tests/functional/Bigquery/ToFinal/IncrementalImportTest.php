@@ -1576,15 +1576,15 @@ SQL,
     public static function integerRangePartitionAwareImportProvider(): Generator
     {
         // using types, source IDs (ARRAY<INT64>), destination partitions the source falls into
-        yield 'over 4,000 consecutive IDs in 2 partitions' => [
+        yield 'over 4,000 consecutive IDs in 5 partitions' => [
             BigqueryImportOptions::USING_TYPES_USER,
-            'GENERATE_ARRAY(505000, 514999)',
-            2,
+            'GENERATE_ARRAY(505000, 509999)',
+            5,
         ];
-        yield 'over 4,000 consecutive IDs in 2 partitions, string source' => [
+        yield 'over 4,000 consecutive IDs in 5 partitions, string source' => [
             BigqueryImportOptions::USING_TYPES_STRING,
-            'GENERATE_ARRAY(505000, 514999)',
-            2,
+            'GENERATE_ARRAY(505000, 509999)',
+            5,
         ];
         yield 'new IDs and updates of old IDs in scattered partitions' => [
             BigqueryImportOptions::USING_TYPES_USER,
@@ -1647,13 +1647,13 @@ SQL,
             );
             $this->bqClient->runQuery($this->bqClient->query(sprintf(
                 'CREATE TABLE %s (`id` INT64 NOT NULL, `value` STRING)'
-                . ' PARTITION BY RANGE_BUCKET(`id`, GENERATE_ARRAY(0, 1000000, 10000))',
+                . ' PARTITION BY RANGE_BUCKET(`id`, GENERATE_ARRAY(0, 1000000, 1000))',
                 $destinationTable,
             )));
-            // 100 partitions of 100 rows each, plus one row outside the range
+            // 1,000 partitions of 20 rows each, plus one row outside the range
             $this->bqClient->runQuery($this->bqClient->query(sprintf(
-                'INSERT INTO %s (`id`, `value`) SELECT b * 10000 + k * 100, REPEAT(\'x\', 1000)'
-                . ' FROM UNNEST(GENERATE_ARRAY(0, 99)) AS b, UNNEST(GENERATE_ARRAY(0, 99)) AS k'
+                'INSERT INTO %s (`id`, `value`) SELECT b * 1000 + k * 50, REPEAT(\'x\', 1000)'
+                . ' FROM UNNEST(GENERATE_ARRAY(0, 999)) AS b, UNNEST(GENERATE_ARRAY(0, 19)) AS k'
                 . ' UNION ALL SELECT 2000000, \'old\'',
                 $destinationTable,
             )));
@@ -1724,7 +1724,7 @@ SQL,
             $bytesByRun['off']['MERGE'],
             $bytesByRun['on']['MERGE'],
         ));
-        // at most 3 of 101 partitions read (~30x less); 10x leaves margin
+        // at most 5 of 1,001 partitions read; 10x leaves margin for the source and the fixed cost
         self::assertLessThanOrEqual(
             intdiv($bytesByRun['off']['MERGE'], 10),
             $bytesByRun['on']['MERGE'],
