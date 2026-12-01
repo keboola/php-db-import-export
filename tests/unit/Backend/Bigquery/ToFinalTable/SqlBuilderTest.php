@@ -626,11 +626,40 @@ class SqlBuilderTest extends TestCase
             ['2024-02-15'],
             '`dest`.`day` IN (DATE \'2024-02-15\')',
         ];
-        yield 'integer range' => [
+        $range = new PartitioningConfig(null, new RangePartitioningConfig('bucket', '-10', '100', '5'), false);
+        yield 'integer range: adjacent buckets merge, a gap starts a new range' => [
             'bucket',
-            new PartitioningConfig(null, new RangePartitioningConfig('bucket', '-10', '100', '5'), false),
-            ['10', '-5', '3'],
-            '`dest`.`bucket` IN (-5, 3, 10)',
+            $range,
+            ['10', '-5', '0', '15'],
+            '((`dest`.`bucket` >= -5 AND `dest`.`bucket` < 5) OR (`dest`.`bucket` >= 10 AND `dest`.`bucket` < 20))',
+        ];
+        yield 'integer range: out-of-range values add the unpartitioned partition' => [
+            'bucket',
+            $range,
+            ['__UNPARTITIONED__', '95'],
+            '((`dest`.`bucket` >= 95 AND `dest`.`bucket` < 100) OR `dest`.`bucket` < -10 OR `dest`.`bucket` >= 100)',
+        ];
+        yield 'integer range: only out-of-range values' => [
+            'bucket',
+            $range,
+            ['__UNPARTITIONED__'],
+            '(`dest`.`bucket` < -10 OR `dest`.`bucket` >= 100)',
+        ];
+        yield 'integer range: buckets above 2^53 sort as integers and merge' => [
+            'bucket',
+            new PartitioningConfig(
+                null,
+                new RangePartitioningConfig('bucket', '9007199254740990', '9007199254741000', '1'),
+                false,
+            ),
+            ['9007199254740993', '9007199254740992', '9007199254740994'],
+            '((`dest`.`bucket` >= 9007199254740992 AND `dest`.`bucket` < 9007199254740995))',
+        ];
+        yield 'integer range: last bucket ends at the range end' => [
+            'bucket',
+            new PartitioningConfig(null, new RangePartitioningConfig('bucket', '0', '100', '30'), false),
+            ['90', '60'],
+            '((`dest`.`bucket` >= 60 AND `dest`.`bucket` < 100))',
         ];
         yield 'timestamp, day: range per day in UTC' => [
             'ts',
@@ -693,6 +722,96 @@ class SqlBuilderTest extends TestCase
         );
     }
 
+    private const PINNED_MERGE_TAIL = ' WHEN MATCHED AND (`dest`.`id` IS DISTINCT FROM `src`.`id`'
+        . ' OR `dest`.`day` IS DISTINCT FROM `src`.`day` OR `dest`.`ts` IS DISTINCT FROM `src`.`ts`'
+        . ' OR `dest`.`dt` IS DISTINCT FROM `src`.`dt` OR `dest`.`bucket` IS DISTINCT FROM `src`.`bucket`)'
+        . ' THEN UPDATE SET `id` = `src`.`id`, `day` = `src`.`day`, `ts` = `src`.`ts`, `dt` = `src`.`dt`,'
+        . ' `bucket` = `src`.`bucket` WHEN NOT MATCHED THEN INSERT (`id`, `day`, `ts`, `dt`, `bucket`)'
+        . ' VALUES (`src`.`id`,`src`.`day`,`src`.`ts`,`src`.`dt`,`src`.`bucket`)';
+
+    /**
+     * Full MERGE strings captured from master before the integer-range change (DMD-3069).
+     *
+     * @return Generator<string, array{string, PartitioningConfig|null, string[], string}>
+     */
+    public static function pinnedMergeProvider(): Generator
+    {
+        $time = static fn(string $type, string $column) => new PartitioningConfig(
+            new TimePartitioningConfig($type, null, $column),
+            null,
+            false,
+        );
+        $head = static fn(string $column) => 'MERGE `out.c-main`.`dest` AS `dest` USING `in.c-main`.`dedup` AS `src`'
+            . ' ON `dest`.`id` = `src`.`id` AND `dest`.`' . $column . '` = `src`.`' . $column . '` ';
+        foreach (['day', 'ts', 'dt', 'bucket'] as $column) {
+            yield 'no filter, ' . $column => [$column, null, [], $head($column) . self::PINNED_MERGE_TAIL];
+        }
+        yield 'date, day' => [
+            'day',
+            $time('DAY', 'day'),
+            ['2024-01-02', '2024-01-01'],
+            $head('day') . 'AND `dest`.`day` IN (DATE \'2024-01-01\', DATE \'2024-01-02\') ' . self::PINNED_MERGE_TAIL,
+        ];
+        yield 'date, month' => [
+            'day',
+            $time('MONTH', 'day'),
+            ['2024-02-15'],
+            $head('day') . 'AND `dest`.`day` IN (DATE \'2024-02-15\') ' . self::PINNED_MERGE_TAIL,
+        ];
+        yield 'timestamp, day' => [
+            'ts',
+            $time('DAY', 'ts'),
+            ['2024-01-03', '2024-01-01'],
+            $head('ts') . 'AND ((`dest`.`ts` >= TIMESTAMP \'2024-01-01 00:00:00+00\''
+            . ' AND `dest`.`ts` < TIMESTAMP \'2024-01-02 00:00:00+00\')'
+            . ' OR (`dest`.`ts` >= TIMESTAMP \'2024-01-03 00:00:00+00\''
+            . ' AND `dest`.`ts` < TIMESTAMP \'2024-01-04 00:00:00+00\')) ' . self::PINNED_MERGE_TAIL,
+        ];
+        yield 'timestamp, hour' => [
+            'ts',
+            $time('HOUR', 'ts'),
+            ['2024-01-01 23'],
+            $head('ts') . 'AND ((`dest`.`ts` >= TIMESTAMP \'2024-01-01 23:00:00+00\''
+            . ' AND `dest`.`ts` < TIMESTAMP \'2024-01-02 00:00:00+00\')) ' . self::PINNED_MERGE_TAIL,
+        ];
+        yield 'datetime, month' => [
+            'dt',
+            $time('MONTH', 'dt'),
+            ['2024-12'],
+            $head('dt') . 'AND ((`dest`.`dt` >= DATETIME \'2024-12-01 00:00:00\''
+            . ' AND `dest`.`dt` < DATETIME \'2025-01-01 00:00:00\')) ' . self::PINNED_MERGE_TAIL,
+        ];
+        yield 'datetime, year: last representable year' => [
+            'dt',
+            $time('YEAR', 'dt'),
+            ['9999', '9998'],
+            $head('dt') . 'AND ((`dest`.`dt` >= DATETIME \'9998-01-01 00:00:00\''
+            . ' AND `dest`.`dt` < DATETIME \'9999-01-01 00:00:00\')'
+            . ' OR `dest`.`dt` >= DATETIME \'9999-01-01 00:00:00\') ' . self::PINNED_MERGE_TAIL,
+        ];
+    }
+
+    /**
+     * @param string[] $values
+     */
+    #[DataProvider('pinnedMergeProvider')]
+    public function testMergeIsByteIdenticalForTimeUnitAndNoFilter(
+        string $partitionColumn,
+        ?PartitioningConfig $partitioning,
+        array $values,
+        string $expectedSql,
+    ): void {
+        $destination = self::partitionedTable('out.c-main', 'dest', $partitionColumn);
+        $dedup = self::partitionedTable('in.c-main', 'dedup', $partitionColumn);
+        $options = new BigqueryImportOptions(isIncremental: true, usingTypes: BigqueryImportOptions::USING_TYPES_USER);
+        $filter = $partitioning === null ? null : $this->partitionFilter($destination, $partitioning, $values);
+
+        self::assertSame(
+            $expectedSql,
+            $this->getInstance()->getMergeCommand($dedup, $destination, $options, 'ts', $filter),
+        );
+    }
+
     /**
      * @return Generator<string, array{string, PartitioningConfig, string}>
      */
@@ -714,11 +833,70 @@ class SqlBuilderTest extends TestCase
             $time('MONTH', 'dt'),
             'FORMAT_DATETIME(\'%E4Y-%m\', SAFE_CAST(`dt` AS DATETIME))',
         ];
-        yield 'integer range' => [
-            'bucket',
+    }
+
+    public function testSelectDistinctPartitionValuesOfIntegerRangeAreBucketStarts(): void
+    {
+        $column = PartitionAwareImportColumn::fromDestination(
             new PartitioningConfig(null, new RangePartitioningConfig('bucket', '0', '100', '10'), false),
-            'CAST(SAFE_CAST(`bucket` AS INT64) AS STRING)',
-        ];
+            self::partitionedTable('out.c-main', 'dest', 'bucket'),
+        );
+        self::assertInstanceOf(PartitionAwareImportColumn::class, $column);
+
+        // same bucket expression as the load split (getSelectPartitionRangeStartsCommand)
+        $value = 'SAFE_CAST(`src`.`bucket` AS INT64)';
+        $bucket = 'IF(' . $value . ' >= 0 AND ' . $value . ' < 100, 0 + DIV(' . $value . ' - 0, 10) * 10, NULL)';
+        self::assertSame(
+            'SELECT DISTINCT `partition_value` FROM (SELECT IF(' . $value . ' IS NULL, NULL, '
+            . 'IFNULL(CAST(' . $bucket . ' AS STRING), \'__UNPARTITIONED__\')) AS `partition_value` '
+            . 'FROM `in.c-main`.`dedup` AS `src`) WHERE `partition_value` IS NOT NULL LIMIT 4001',
+            $this->getInstance()->getSelectDistinctPartitionValuesCommand(
+                self::partitionedTable('in.c-main', 'dedup', 'bucket'),
+                $column,
+                BigqueryImportOptions::PARTITION_AWARE_IMPORT_MAX_VALUES_LIMIT + 1,
+            ),
+        );
+    }
+
+    /**
+     * BigQuery rejects queries over 1 MB; the longest integer-range predicate is the threshold count of
+     * non-adjacent buckets with 19-digit bounds on a 64-character column name.
+     */
+    public function testLongestIntegerRangePartitionFilterStaysUnderQueryLengthLimit(): void
+    {
+        $columnName = str_repeat('c', 64);
+        $destination = new BigqueryTableDefinition('out.c-main', 'dest', false, new ColumnCollection([
+            new BigqueryColumn($columnName, new Bigquery(Bigquery::TYPE_INT64)),
+        ]), [$columnName]);
+        $start = -9_000_000_000_000_000_000;
+        $interval = 1_000_000_000_000_000;
+        $maxValues = BigqueryImportOptions::PARTITION_AWARE_IMPORT_MAX_VALUES_LIMIT;
+        $values = ['__UNPARTITIONED__'];
+        for ($i = 0; count($values) < $maxValues; $i += 2) {
+            $values[] = (string) ($start + $i * $interval);
+        }
+        $filter = $this->partitionFilter(
+            $destination,
+            new PartitioningConfig(
+                null,
+                new RangePartitioningConfig($columnName, (string) $start, '-1000000000000000000', (string) $interval),
+                false,
+            ),
+            $values,
+        );
+        self::assertSame($maxValues, $filter->partitionCount());
+
+        $sql = $this->getInstance()->getMergeCommand(
+            new BigqueryTableDefinition('in.c-main', 'dedup', false, new ColumnCollection([
+                new BigqueryColumn($columnName, new Bigquery(Bigquery::TYPE_INT64)),
+            ]), []),
+            $destination,
+            new BigqueryImportOptions(isIncremental: true, usingTypes: BigqueryImportOptions::USING_TYPES_USER),
+            'ts',
+            $filter,
+        );
+        self::assertSame($maxValues - 1, substr_count($sql, ' AND `dest`.`' . $columnName . '` < '));
+        self::assertLessThan(1024 * 1024, strlen($sql));
     }
 
     #[DataProvider('selectDistinctPartitionValuesProvider')]

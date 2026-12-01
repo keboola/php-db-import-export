@@ -358,7 +358,7 @@ final class IncrementalImporter implements ToFinalTableImporterInterface
             $options->partitionAwareImportMaxValues,
         );
         if ($filter !== null) {
-            $decision = PartitionAwareImportDecision::applied($column->columnName, count($filter->values));
+            $decision = PartitionAwareImportDecision::applied($column->columnName, $filter->partitionCount());
         } elseif ($values === []) {
             $decision = PartitionAwareImportDecision::skipped(
                 PartitionAwareImportDecision::SKIPPED_NO_VALUES,

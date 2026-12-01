@@ -35,11 +35,13 @@ final class PartitionAwareImportColumn
     /**
      * @param Bigquery::TYPE_DATE|Bigquery::TYPE_DATETIME|Bigquery::TYPE_TIMESTAMP|Bigquery::TYPE_INT64 $type
      * @param self::GRANULARITY_*|null $granularity null for integer-range partitioning
+     * @param PartitionRangeColumn|null $range bucket bounds, only for integer-range partitioning
      */
     private function __construct(
         public readonly string $columnName,
         public readonly string $type,
         public readonly ?string $granularity,
+        public readonly ?PartitionRangeColumn $range = null,
     ) {
     }
 
@@ -64,7 +66,14 @@ final class PartitionAwareImportColumn
             if (!in_array($range->column, $destination->getPrimaryKeysNames(), true)) {
                 return PartitionAwareImportDecision::SKIPPED_COLUMN_NOT_IN_PRIMARY_KEY;
             }
-            return new self($range->column, Bigquery::TYPE_INT64, null);
+            $rangeColumn = PartitionRangeColumn::fromDestination($partitioning, $destination);
+            // the bucket expression computes value - start, which overflows INT64 for a wider range
+            if ($rangeColumn === null
+                || ($rangeColumn->rangeStart < 0 && $rangeColumn->rangeEnd > PHP_INT_MAX + $rangeColumn->rangeStart)
+            ) {
+                return PartitionAwareImportDecision::SKIPPED_UNSUPPORTED_TYPE;
+            }
+            return new self($range->column, Bigquery::TYPE_INT64, null, $rangeColumn);
         }
 
         $time = $partitioning->timePartitioningConfig;

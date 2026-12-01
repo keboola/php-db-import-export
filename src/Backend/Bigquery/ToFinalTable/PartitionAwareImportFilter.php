@@ -13,6 +13,9 @@ use LogicException;
  */
 final class PartitionAwareImportFilter
 {
+    // distinct value of a non-NULL integer-range value outside the range, which BigQuery stores in __UNPARTITIONED__
+    public const UNPARTITIONED = '__UNPARTITIONED__';
+
     // values are produced by SqlBuilder::getSelectDistinctPartitionValuesCommand() in these formats
     private const VALUE_PATTERNS = [
         PartitionAwareImportColumn::GRANULARITY_HOUR => '/^\d{4}-\d{2}-\d{2} \d{2}$/',
@@ -24,12 +27,22 @@ final class PartitionAwareImportFilter
     private const INT64_PATTERN = '/^-?\d{1,19}$/';
 
     /**
-     * @param non-empty-list<string> $values
+     * @param list<string> $values partition values; for integer range the bucket starts
+     * @param bool $coversUnpartitioned integer range only: the source has values outside the range
      */
     private function __construct(
         public readonly PartitionAwareImportColumn $column,
         public readonly array $values,
+        public readonly bool $coversUnpartitioned = false,
     ) {
+    }
+
+    /**
+     * Number of destination partitions the filter keeps.
+     */
+    public function partitionCount(): int
+    {
+        return count($this->values) + ($this->coversUnpartitioned ? 1 : 0);
     }
 
     /**
@@ -49,8 +62,11 @@ final class PartitionAwareImportFilter
             return null;
         }
 
+        if ($column->range !== null) {
+            return self::fromBucketStarts($column, $column->range, $values);
+        }
+
         $pattern = match ($column->type) {
-            Bigquery::TYPE_INT64 => self::INT64_PATTERN,
             Bigquery::TYPE_DATE => self::DATE_PATTERN,
             default => self::VALUE_PATTERNS[$column->granularity ?? ''] ?? null,
         };
@@ -67,8 +83,49 @@ final class PartitionAwareImportFilter
             }
         }
 
-        sort($values, $column->type === Bigquery::TYPE_INT64 ? SORT_NUMERIC : SORT_STRING);
+        sort($values, SORT_STRING);
 
         return new self($column, $values);
+    }
+
+    /**
+     * @param non-empty-list<string> $values
+     */
+    private static function fromBucketStarts(
+        PartitionAwareImportColumn $column,
+        PartitionRangeColumn $range,
+        array $values,
+    ): self {
+        [$rangeStart, $rangeEnd, $interval] = [$range->rangeStart, $range->rangeEnd, $range->rangeInterval];
+        if ($rangeStart === null || $rangeEnd === null || $interval === null) {
+            throw new LogicException(sprintf('Column "%s" has no integer range.', $column->columnName));
+        }
+        $coversUnpartitioned = false;
+        $starts = [];
+        foreach ($values as $value) {
+            if ($value === self::UNPARTITIONED) {
+                $coversUnpartitioned = true;
+                continue;
+            }
+            if (preg_match(self::INT64_PATTERN, $value) !== 1
+                // (int) clamps out-of-range digits to PHP_INT_MIN/MAX; the round trip also rejects "-0" and "007"
+                || (string) (int) $value !== $value
+                || (int) $value < $rangeStart
+                || (int) $value >= $rangeEnd
+                // remainders instead of $value - $rangeStart, which can overflow INT64
+                || ((int) $value % $interval - $rangeStart % $interval) % $interval !== 0
+            ) {
+                throw new LogicException(sprintf(
+                    'Unexpected partition value "%s" for column "%s".',
+                    $value,
+                    $column->columnName,
+                ));
+            }
+            $starts[] = $value;
+        }
+        // SORT_NUMERIC compares as float and misorders values above 2^53
+        usort($starts, static fn(string $a, string $b): int => (int) $a <=> (int) $b);
+
+        return new self($column, $starts, $coversUnpartitioned);
     }
 }

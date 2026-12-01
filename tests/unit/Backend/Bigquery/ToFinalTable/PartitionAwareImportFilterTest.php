@@ -141,6 +141,92 @@ class PartitionAwareImportFilterTest extends TestCase
         PartitionAwareImportFilter::fromDistinctValues($column, ["2024-01-01') OR (TRUE"], 10);
     }
 
+    private static function rangeColumn(): PartitionAwareImportColumn
+    {
+        $column = PartitionAwareImportColumn::fromDestination(
+            new PartitioningConfig(null, new RangePartitioningConfig('bucket', '-10', '100', '5'), false),
+            self::destination(['id', 'bucket']),
+        );
+        self::assertInstanceOf(PartitionAwareImportColumn::class, $column);
+        return $column;
+    }
+
+    public function testIntegerRangeFilterCountsBucketsAndTheUnpartitionedPartition(): void
+    {
+        $values = ['10', '__UNPARTITIONED__', '-5'];
+
+        self::assertNull(PartitionAwareImportFilter::fromDistinctValues(self::rangeColumn(), $values, 2));
+
+        $filter = PartitionAwareImportFilter::fromDistinctValues(self::rangeColumn(), $values, 3);
+        self::assertNotNull($filter);
+        self::assertSame(['-5', '10'], $filter->values);
+        self::assertTrue($filter->coversUnpartitioned);
+        self::assertSame(3, $filter->partitionCount());
+    }
+
+    /**
+     * @return Generator<string, array{string}>
+     */
+    public static function invalidBucketStartProvider(): Generator
+    {
+        yield 'not on a bucket boundary' => ['7'];
+        yield 'below the range start' => ['-15'];
+        yield 'at the range end' => ['100'];
+        yield 'not an integer' => ['1) OR (TRUE'];
+        yield 'not canonical: leading zeros' => ['005'];
+        yield 'not canonical: negative zero' => ['-0'];
+    }
+
+    #[DataProvider('invalidBucketStartProvider')]
+    public function testIntegerRangeFilterRejectsValueThatIsNotABucketStart(string $value): void
+    {
+        $this->expectException(LogicException::class);
+        PartitionAwareImportFilter::fromDistinctValues(self::rangeColumn(), [$value], 10);
+    }
+
+    public function testIntegerRangeFilterRejectsValueBeyondInt64ThatPhpWouldClampToTheRangeStart(): void
+    {
+        $column = PartitionAwareImportColumn::fromDestination(
+            new PartitioningConfig(
+                null,
+                new RangePartitioningConfig('bucket', '-9223372036854775808', '-9223372036854775000', '1'),
+                false,
+            ),
+            self::destination(['id', 'bucket']),
+        );
+        self::assertInstanceOf(PartitionAwareImportColumn::class, $column);
+
+        $this->expectException(LogicException::class);
+        PartitionAwareImportFilter::fromDistinctValues($column, ['-9999999999999999999'], 10);
+    }
+
+    /**
+     * @return Generator<string, array{RangePartitioningConfig, string[]}>
+     */
+    public static function unsupportedRangeProvider(): Generator
+    {
+        yield 'column of unsupported type' => [new RangePartitioningConfig('id', '0', '100', '10'), ['id']];
+        yield 'range wider than INT64' => [
+            new RangePartitioningConfig('bucket', '-9000000000000000000', '9000000000000000000', '10'),
+            ['id', 'bucket'],
+        ];
+    }
+
+    /**
+     * @param string[] $primaryKeys
+     */
+    #[DataProvider('unsupportedRangeProvider')]
+    public function testUnsupportedRangeColumnIsNotResolved(RangePartitioningConfig $range, array $primaryKeys): void
+    {
+        self::assertSame(
+            PartitionAwareImportDecision::SKIPPED_UNSUPPORTED_TYPE,
+            PartitionAwareImportColumn::fromDestination(
+                new PartitioningConfig(null, $range, false),
+                self::destination($primaryKeys),
+            ),
+        );
+    }
+
     /**
      * @return Generator<string, array{int|null}>
      */
