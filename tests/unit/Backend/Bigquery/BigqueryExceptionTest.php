@@ -497,6 +497,139 @@ class BigqueryExceptionTest extends TestCase
                 self::assertSame(self::CSV_GIVING_UP_MESSAGE, $e->getMessage());
             },
         ];
+        yield 'too many values in CSV row is a user error' => [
+            [
+                'jobReference' => [
+                    'projectId' => 'tf2-56',
+                    'jobId' => 'eb64d133-213d-4e99-9cc0-4e37d0c18de9',
+                    'location' => 'US',
+                ],
+                'status' => [
+                    'errorResult' => [
+                        'reason' => 'invalid',
+                        'message' => self::CSV_GIVING_UP_MESSAGE,
+                    ],
+                    'errors' => [
+                        [
+                            'reason' => 'invalid',
+                            'message' => self::CSV_GIVING_UP_MESSAGE,
+                        ],
+                        [
+                            'reason' => 'invalid',
+                            'message' => 'Error while reading data, error message: Too many values in row '
+                                . 'starting at position: 26. Found 3 columns while expected 2. '
+                                . 'File: gs://some-bucket/exp-15/files/data.csv.gz',
+                        ],
+                    ],
+                    'state' => 'DONE',
+                ],
+            ],
+            static function (Throwable $e) {
+                self::assertInstanceOf(BigqueryInputDataException::class, $e);
+                self::assertSame(
+                    'Error while reading data, error message: Too many values in row '
+                    . 'starting at position: 26. Found 3 columns while expected 2. '
+                    . 'File: gs://some-bucket/exp-15/files/data.csv.gz',
+                    $e->getMessage(),
+                );
+            },
+        ];
+        yield 'too few columns in CSV line is a user error' => [
+            [
+                'jobReference' => [
+                    'projectId' => 'tf2-56',
+                    'jobId' => 'eb64d133-213d-4e99-9cc0-4e37d0c18de9',
+                    'location' => 'US',
+                ],
+                'status' => [
+                    'errorResult' => [
+                        'reason' => 'invalid',
+                        'message' => self::CSV_GIVING_UP_MESSAGE,
+                    ],
+                    'errors' => [
+                        [
+                            'reason' => 'invalid',
+                            'message' => self::CSV_GIVING_UP_MESSAGE,
+                        ],
+                        [
+                            'reason' => 'invalid',
+                            'message' => 'Error while reading data, error message: CSV table references column '
+                                . 'position 2, but line starting at position:15 contains only 2 columns. '
+                                . 'File: gs://some-bucket/exp-15/files/data.csv.gz',
+                        ],
+                    ],
+                    'state' => 'DONE',
+                ],
+            ],
+            static function (Throwable $e) {
+                self::assertInstanceOf(BigqueryInputDataException::class, $e);
+                self::assertStringContainsString('line starting at position:15 contains only 2 columns', $e->getMessage());
+            },
+        ];
+        yield 'malformed CSV row syntax is a user error' => [
+            [
+                'jobReference' => [
+                    'projectId' => 'tf2-56',
+                    'jobId' => 'eb64d133-213d-4e99-9cc0-4e37d0c18de9',
+                    'location' => 'US',
+                ],
+                'status' => [
+                    'errorResult' => [
+                        'reason' => 'invalid',
+                        'message' => self::CSV_GIVING_UP_MESSAGE,
+                    ],
+                    'errors' => [
+                        [
+                            'reason' => 'invalid',
+                            'message' => self::CSV_GIVING_UP_MESSAGE,
+                        ],
+                        [
+                            'reason' => 'invalid',
+                            'message' => 'Error while reading data, error message: Error detected while parsing row '
+                                . 'starting at position: 0. Error: Missing close double quote (") character. '
+                                . 'File: gs://some-bucket/exp-15/files/data.csv.gz',
+                        ],
+                    ],
+                    'state' => 'DONE',
+                ],
+            ],
+            static function (Throwable $e) {
+                self::assertInstanceOf(BigqueryInputDataException::class, $e);
+                self::assertStringContainsString('Missing close double quote', $e->getMessage());
+            },
+        ];
+        yield 'per-line read error with line_number and byte_offset is a user error' => [
+            [
+                'jobReference' => [
+                    'projectId' => 'tf2-56',
+                    'jobId' => 'eb64d133-213d-4e99-9cc0-4e37d0c18de9',
+                    'location' => 'US',
+                ],
+                'status' => [
+                    'errorResult' => [
+                        'reason' => 'invalid',
+                        'message' => self::CSV_GIVING_UP_MESSAGE,
+                    ],
+                    'errors' => [
+                        [
+                            'reason' => 'invalid',
+                            'message' => self::CSV_GIVING_UP_MESSAGE,
+                        ],
+                        [
+                            'reason' => 'invalid',
+                            'message' => 'Error while reading data, error message: Too many values in line. '
+                                . 'Found 3 columns while expected 2; line_number: 2 byte_offset_to_start_of_line: 26 '
+                                . 'File: gs://some-bucket/exp-15/files/data.csv.gz',
+                        ],
+                    ],
+                    'state' => 'DONE',
+                ],
+            ],
+            static function (Throwable $e) {
+                self::assertInstanceOf(BigqueryInputDataException::class, $e);
+                self::assertStringContainsString('Too many values in line', $e->getMessage());
+            },
+        ];
         yield 'Required column value is missing' => [
             [
                 'kind' => 'bigquery#job',

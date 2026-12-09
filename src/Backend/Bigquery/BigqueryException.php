@@ -216,6 +216,14 @@ class BigqueryException extends Exception
         if (preg_match('/column_name: .+ value: /', $message) === 1) {
             return true;
         }
+        // per-row CSV structural/parsing errors pointing to a row or line offset in the input file;
+        // file-access and infrastructure failures carry no row or line position
+        if (preg_match('/(?:row|line) starting at position:\s*\d+/', $message) === 1) {
+            return true;
+        }
+        if (preg_match('/line_number: \d+ byte_offset_to_start_of_line: \d+/', $message) === 1) {
+            return true;
+        }
         return false;
     }
 
