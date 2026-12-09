@@ -563,7 +563,10 @@ class BigqueryExceptionTest extends TestCase
             ],
             static function (Throwable $e) {
                 self::assertInstanceOf(BigqueryInputDataException::class, $e);
-                self::assertStringContainsString('line starting at position:15 contains only 2 columns', $e->getMessage());
+                self::assertStringContainsString(
+                    'line starting at position:15 contains only 2 columns',
+                    $e->getMessage(),
+                );
             },
         ];
         yield 'malformed CSV row syntax is a user error' => [
