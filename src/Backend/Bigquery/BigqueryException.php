@@ -60,7 +60,8 @@ class BigqueryException extends Exception
                     $e,
                 );
             }
-            return new self($e->getMessage());
+            // the cause stays reachable so the driver can still classify a 401 or a policy-tag denial
+            return new self($e->getMessage(), 0, $e);
         }
         return $e;
     }
