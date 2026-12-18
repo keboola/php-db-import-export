@@ -45,7 +45,7 @@ class IncrementalImportTest extends SnowflakeBaseTestCase
             useTimestamp: true,
             numberOfIgnoredLines: $skipLines,
             ignoreColumns: [ToStageImporterInterface::TIMESTAMP_COLUMN_NAME],
-            importMethod: ImportMethodResolver::resolve($importMethod, []),
+            importMethod: ImportMethodResolver::resolve($importMethod),
         );
     }
 
@@ -103,7 +103,7 @@ class IncrementalImportTest extends SnowflakeBaseTestCase
             useTimestamp: false,
             requireSameTables: SnowflakeImportOptions::SAME_TABLES_REQUIRED,
             nullManipulation: SnowflakeImportOptions::NULL_MANIPULATION_ENABLED,
-            importMethod: ImportMethodResolver::resolve($importMethod, []),
+            importMethod: ImportMethodResolver::resolve($importMethod),
         );
         $importer = new IncrementalImporter($this->connection);
         $importer->importToTable($staging, $destination, $options, new ImportState($staging->getTableName()));
@@ -179,7 +179,7 @@ SELECT 1,
             requireSameTables: SnowflakeImportOptions::SAME_TABLES_NOT_REQUIRED,
             nullManipulation: SnowflakeImportOptions::NULL_MANIPULATION_SKIP,
             ignoreColumns: [ToStageImporterInterface::TIMESTAMP_COLUMN_NAME],
-            importMethod: ImportMethodResolver::resolve($importMethod, []),
+            importMethod: ImportMethodResolver::resolve($importMethod),
         );
 
         $destinationRef = new SnowflakeTableReflection(
@@ -471,7 +471,7 @@ SELECT 2,
                 useTimestamp: false, // disable timestamp
                 numberOfIgnoredLines: ImportOptions::SKIP_FIRST_LINE,
                 ignoreColumns: [ToStageImporterInterface::TIMESTAMP_COLUMN_NAME],
-                importMethod: ImportMethodResolver::resolve($importMethod, []),
+                importMethod: ImportMethodResolver::resolve($importMethod),
             ),
             static::getSourceInstance(
                 'tw_accounts.increment.csv',
@@ -486,7 +486,7 @@ SELECT 2,
                 useTimestamp: false, // disable timestamp
                 numberOfIgnoredLines: ImportOptions::SKIP_FIRST_LINE,
                 ignoreColumns: [ToStageImporterInterface::TIMESTAMP_COLUMN_NAME],
-                importMethod: ImportMethodResolver::resolve($importMethod, []),
+                importMethod: ImportMethodResolver::resolve($importMethod),
             ),
             [static::getDestinationSchemaName(), 'accounts_without_ts'],
             $accountsStub->getRows(),
@@ -529,7 +529,7 @@ SELECT 2,
                 useTimestamp: false, // disable timestamp
                 numberOfIgnoredLines: ImportOptions::SKIP_FIRST_LINE,
                 ignoreColumns: [ToStageImporterInterface::TIMESTAMP_COLUMN_NAME],
-                importMethod: ImportMethodResolver::resolve($importMethod, []),
+                importMethod: ImportMethodResolver::resolve($importMethod),
             ),
             static::getSourceInstance(
                 'multi-pk.increment.csv',
@@ -555,7 +555,7 @@ SELECT 2,
      * takes a table source or importAsNull to get a real NULL into a primary key, hence the direct
      * insert into the staging table.
      *
-     * The options carry only the project feature, so this also runs the AUTO + feature resolution.
+     * The options carry no explicit method, so this also runs the AUTO resolution.
      */
     public function testIncrementalImportCountMatchesNullAndEmptyStringPrimaryKeyCollapse(): void
     {
@@ -567,10 +567,9 @@ SELECT 2,
             useTimestamp: false,
             numberOfIgnoredLines: 0,
             ignoreColumns: [ToStageImporterInterface::TIMESTAMP_COLUMN_NAME],
-            features: [SnowflakeImportOptions::FEATURE_OPTIMIZED_IMPORT],
         );
         self::assertSame(ImportMethod::SINGLE_STATEMENT, $options->getImportMethod()->method);
-        self::assertSame(ImportMethodSource::PROJECT_FEATURE, $options->getImportMethod()->source);
+        self::assertSame(ImportMethodSource::DEFAULT, $options->getImportMethod()->source);
 
         $destination = (new SnowflakeTableReflection(
             $this->connection,

@@ -468,7 +468,7 @@ class SnowflakeBaseTestCase extends ImportExportBaseTest
             useTimestamp: $useTimeStamp,
             numberOfIgnoredLines: $skipLines,
             ignoreColumns: [ToStageImporterInterface::TIMESTAMP_COLUMN_NAME],
-            importMethod: ImportMethodResolver::resolve($importMethod, []),
+            importMethod: ImportMethodResolver::resolve($importMethod),
         );
     }
 

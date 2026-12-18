@@ -9,9 +9,6 @@ use Keboola\TableBackendUtils\Escaping\Snowflake\SnowflakeQuote;
 
 class SnowflakeImportOptions extends ImportOptions
 {
-    // project feature that makes ImportMethod::AUTO resolve to single_statement; read only by ImportMethodResolver
-    public const FEATURE_OPTIMIZED_IMPORT = 'snowflake-optimized-import';
-
     /** @var self::SAME_TABLES_* */
     private bool $requireSameTables;
 
@@ -27,7 +24,7 @@ class SnowflakeImportOptions extends ImportOptions
      * @param string[] $ignoreColumns
      * @param string[] $importAsNull
      * @param string[] $features
-     * @param ResolvedImportMethod|null $importMethod null resolves ImportMethod::AUTO against $features
+     * @param ResolvedImportMethod|null $importMethod null resolves ImportMethod::AUTO to the platform default
      */
     public function __construct(
         array $convertEmptyValuesToNull = [],
@@ -53,7 +50,7 @@ class SnowflakeImportOptions extends ImportOptions
         );
         $this->requireSameTables = $requireSameTables;
         $this->nullManipulation = $nullManipulation;
-        $this->importMethod = $importMethod ?? ImportMethodResolver::resolve(ImportMethod::AUTO, $features);
+        $this->importMethod = $importMethod ?? ImportMethodResolver::resolve(ImportMethod::AUTO);
     }
 
     public function isRequireSameTables(): bool

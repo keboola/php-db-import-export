@@ -10,7 +10,7 @@ namespace Keboola\Db\ImportExport\Backend\Snowflake;
  */
 enum ImportMethod: string
 {
-    // resolved by ImportMethodResolver to the project feature or the platform default
+    // resolved by ImportMethodResolver to the platform default
     case AUTO = 'auto';
     // one MERGE (incremental) or one INSERT OVERWRITE (full); atomic, one row per key
     case SINGLE_STATEMENT = 'single_statement';

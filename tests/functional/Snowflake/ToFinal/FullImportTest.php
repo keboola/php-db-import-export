@@ -86,7 +86,7 @@ class FullImportTest extends SnowflakeBaseTestCase
             SnowflakeImportOptions::SAME_TABLES_NOT_REQUIRED,
             SnowflakeImportOptions::NULL_MANIPULATION_SKIP,
             [ToStageImporterInterface::TIMESTAMP_COLUMN_NAME],
-            importMethod: ImportMethodResolver::resolve($importMethod, []),
+            importMethod: ImportMethodResolver::resolve($importMethod),
         );
 
         $destinationRef = new SnowflakeTableReflection(
@@ -1008,7 +1008,7 @@ select 1,
             useTimestamp: false,
             requireSameTables: SnowflakeImportOptions::SAME_TABLES_NOT_REQUIRED,
             nullManipulation: SnowflakeImportOptions::NULL_MANIPULATION_SKIP,
-            importMethod: ImportMethodResolver::resolve($importMethod, []),
+            importMethod: ImportMethodResolver::resolve($importMethod),
         );
 
         try {

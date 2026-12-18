@@ -15,73 +15,35 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Decision table of the Snowflake import method: an explicit value wins, the project feature applies
- * only to AUTO, everything else falls back to the platform default.
+ * Decision table of the Snowflake import method: an explicit value wins, AUTO falls back to the platform default.
  */
 class ImportMethodResolverTest extends TestCase
 {
-    private const FEATURE = SnowflakeImportOptions::FEATURE_OPTIMIZED_IMPORT;
-
     /**
-     * @return Generator<string, array{ImportMethod, string[], ImportMethod, ImportMethodSource}>
+     * @return Generator<string, array{ImportMethod, ImportMethod, ImportMethodSource}>
      */
     public static function decisionTable(): Generator
     {
-        yield 'auto without features' => [
-            ImportMethod::AUTO,
-            [],
-            ImportMethod::MULTI_STATEMENT,
-            ImportMethodSource::DEFAULT,
-        ];
-        yield 'auto with unrelated features' => [
-            ImportMethod::AUTO,
-            ['some-other-feature', 'snowflake-optimized-import-v2'],
-            ImportMethod::MULTI_STATEMENT,
-            ImportMethodSource::DEFAULT,
-        ];
-        yield 'auto with the feature' => [
-            ImportMethod::AUTO,
-            ['some-other-feature', self::FEATURE],
+        yield 'auto' => [ImportMethod::AUTO, ImportMethod::SINGLE_STATEMENT, ImportMethodSource::DEFAULT];
+        yield 'explicit single statement' => [
             ImportMethod::SINGLE_STATEMENT,
-            ImportMethodSource::PROJECT_FEATURE,
-        ];
-        yield 'explicit single statement without the feature' => [
-            ImportMethod::SINGLE_STATEMENT,
-            [],
             ImportMethod::SINGLE_STATEMENT,
             ImportMethodSource::REQUEST,
         ];
-        yield 'explicit single statement with the feature' => [
-            ImportMethod::SINGLE_STATEMENT,
-            [self::FEATURE],
-            ImportMethod::SINGLE_STATEMENT,
-            ImportMethodSource::REQUEST,
-        ];
-        yield 'explicit multi statement without the feature' => [
+        yield 'explicit multi statement' => [
             ImportMethod::MULTI_STATEMENT,
-            [],
-            ImportMethod::MULTI_STATEMENT,
-            ImportMethodSource::REQUEST,
-        ];
-        yield 'explicit multi statement overrides the feature' => [
-            ImportMethod::MULTI_STATEMENT,
-            [self::FEATURE],
             ImportMethod::MULTI_STATEMENT,
             ImportMethodSource::REQUEST,
         ];
     }
 
-    /**
-     * @param string[] $features
-     */
     #[DataProvider('decisionTable')]
     public function testResolve(
         ImportMethod $requested,
-        array $features,
         ImportMethod $expectedMethod,
         ImportMethodSource $expectedSource,
     ): void {
-        $resolved = ImportMethodResolver::resolve($requested, $features);
+        $resolved = ImportMethodResolver::resolve($requested);
 
         self::assertSame($expectedMethod, $resolved->method);
         self::assertSame($expectedSource, $resolved->source);
@@ -89,39 +51,15 @@ class ImportMethodResolverTest extends TestCase
     }
 
     /**
-     * @return Generator<string, array{string[], ImportMethod, ImportMethodSource}>
+     * Callers of the split package that pass no resolved method get the platform default.
      */
-    public static function featureListOnly(): Generator
+    public function testOptionsWithoutResolvedMethodUsePlatformDefault(): void
     {
-        yield 'no features' => [[], ImportMethod::MULTI_STATEMENT, ImportMethodSource::DEFAULT];
-        yield 'unrelated feature' => [
-            ['some-other-feature'],
-            ImportMethod::MULTI_STATEMENT,
-            ImportMethodSource::DEFAULT,
-        ];
-        yield 'the feature' => [
-            [self::FEATURE],
-            ImportMethod::SINGLE_STATEMENT,
-            ImportMethodSource::PROJECT_FEATURE,
-        ];
-    }
+        $options = new SnowflakeImportOptions();
 
-    /**
-     * Callers of the split package that pass only the feature list must keep the method they got before.
-     *
-     * @param string[] $features
-     */
-    #[DataProvider('featureListOnly')]
-    public function testOptionsWithoutResolvedMethodResolveAutoAgainstTheirFeatures(
-        array $features,
-        ImportMethod $expectedMethod,
-        ImportMethodSource $expectedSource,
-    ): void {
-        $options = new SnowflakeImportOptions(features: $features);
-
-        self::assertSame($expectedMethod, $options->getImportMethod()->method);
-        self::assertSame($expectedSource, $options->getImportMethod()->source);
-        self::assertSame($expectedMethod === ImportMethod::SINGLE_STATEMENT, $options->useOptimizedImport());
+        self::assertSame(ImportMethod::SINGLE_STATEMENT, $options->getImportMethod()->method);
+        self::assertSame(ImportMethodSource::DEFAULT, $options->getImportMethod()->source);
+        self::assertTrue($options->useOptimizedImport());
     }
 
     public function testResolvedMethodRejectsAuto(): void
